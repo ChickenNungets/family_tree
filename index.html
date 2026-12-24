@@ -42,8 +42,11 @@
   const tidy = p => p.normalize('NFKC').replace(/\s+/g, '').replace(/^[-‐‑‒–—−]+/, '');  // same rule as publish.py
   const toText = bytes => btoa(String.fromCharCode(...bytes));
   const toBytes = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
-  const store = { get() { try { return localStorage.getItem(STORE); } catch { return null; } },
-                  set(v) { try { v ? localStorage.setItem(STORE, v) : localStorage.removeItem(STORE); } catch {} } };
+  // Remembered on this device if they asked for it, and otherwise only until this tab is closed.
+  const store = {
+    get() { try { return localStorage.getItem(STORE) || sessionStorage.getItem(STORE); } catch { return null; } },
+    set(v, stay) { try { localStorage.removeItem(STORE); sessionStorage.removeItem(STORE); if (v) (stay ? localStorage : sessionStorage).setItem(STORE, v); } catch {} },
+  };
   let loading;
   const load = () => loading ||= fetch('site.bin', { cache: 'no-cache' }).then(async r => {
     if (!r.ok) throw Error(r.status);
@@ -61,8 +64,18 @@
   }
   function open(site) {
     window.unlocked = {};
-    for (const [path, f] of Object.entries(site.files))
-      window.unlocked[path] = URL.createObjectURL(new Blob([f.text ?? toBytes(f.base64)], { type: f.type }));
+    for (const [path, text] of Object.entries(site.files))
+      window.unlocked[path] = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+    // The site calls this for each image as it comes into view.
+    const images = {}, key = crypto.subtle.importKey('raw', toBytes(site.imageKey), 'AES-GCM', false, ['decrypt']);
+    const get = async path => {
+      const r = await fetch('i/' + site.images[path]);
+      if (!r.ok) throw Error(r.status);
+      const b = new Uint8Array(await r.arrayBuffer());
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.slice(0, 12), additionalData: new TextEncoder().encode(path) }, await key, b.slice(12));
+      return URL.createObjectURL(new Blob([plain], { type: 'image/jpeg' }));
+    };
+    window.openFile = path => images[path] ||= get(path).catch(e => { delete images[path]; throw e; });
     const add = (tag, text, where) => { const e = document.createElement(tag); e.textContent = text; where.append(e); };
     $('lockStyle').remove();
     document.title = site.title;
@@ -89,7 +102,7 @@
     const site = await decrypt(raw, box).catch(() => null);
     $('enter').disabled = false;
     if (!site) { say('That password didn’t work. Capital letters matter. · La contraseña no es correcta. Las mayúsculas importan.'); $('password').select(); return; }
-    store.set($('remember').checked ? toText(box.salt) + ' ' + toText(raw) : '');
+    store.set(toText(box.salt) + ' ' + toText(raw), $('remember').checked);
     open(site);
   });
 
